@@ -211,8 +211,32 @@ def remove_board(slug: str, *, archive: bool = True) -> dict:
             archived=True,
         )
         return {"slug": normed, "action": "archived", "new_path": str(target)}
+
+    # Hard delete moves the directory OUT of the board namespace first (one
+    # atomic rename), then unlinks the contents. ``rmtree`` unlinks in
+    # ``os.scandir`` order, so on NTFS ``board.json`` — the identity marker —
+    # goes before ``kanban.db``; a refusal from an open DB (WinError 5/32, the
+    # gateway holds every board's DB) used to leave a DB-only stub whose rows
+    # no discovery path can see (#157000). After the move a refusal leaves the
+    # board fully intact, and a refused unlink only strands bytes under
+    # ``_trash``, which ``list_boards`` already skips (invalid slug).
     import shutil
-    shutil.rmtree(d)
+
+    trash_root = _kb.boards_root() / "_trash"
+    trash_root.mkdir(parents=True, exist_ok=True)
+    stamp = f"{normed}-{int(time.time())}"
+    target = trash_root / stamp
+    suffix = 1
+    while target.exists():  # rapid double-delete
+        target = trash_root / f"{stamp}-{suffix}"
+        suffix += 1
+    d.rename(target)
+    try:
+        shutil.rmtree(target)
+    except OSError as exc:  # already out of discovery; sweep on a later call
+        _kb._log.warning(
+            "kanban: board %r moved to %s but its files could not be unlinked: %s", normed, target, exc,
+        )
     return {"slug": normed, "action": "deleted", "new_path": ""}
 
 
